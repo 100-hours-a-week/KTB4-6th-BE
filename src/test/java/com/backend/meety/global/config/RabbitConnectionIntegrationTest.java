@@ -19,6 +19,7 @@ import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.rabbitmq.RabbitMQContainer;
@@ -33,6 +34,7 @@ class RabbitConnectionIntegrationTest {
 
     @Configuration(proxyBeanMethods = false)
     @ImportAutoConfiguration(RabbitAutoConfiguration.class)
+    @Import(RabbitConfig.class)
     static class TestConfig {
     }
 
@@ -54,9 +56,15 @@ class RabbitConnectionIntegrationTest {
     }
 
     @Test
+    @DisplayName("RabbitTemplate은 소비 연결과 분리된 발행 연결을 사용한다")
+    void usesSeparatePublisherConnection() {
+        assertThat(rabbitTemplate.isUsePublisherConnection()).isTrue();
+    }
+
+    @Test
     @DisplayName("존재하는 Queue로 발행한 메시지는 Confirm ACK를 받는다")
     void receivesConfirmAckForRoutedMessage() throws Exception {
-        String queueName = rabbitAdmin.declareQueue(new Queue("", false, true, true));
+        String queueName = rabbitAdmin.declareQueue(new Queue("", false, false, true));
         CorrelationData correlation = new CorrelationData(UUID.randomUUID().toString());
 
         rabbitTemplate.convertAndSend("", queueName, "ping", correlation);
