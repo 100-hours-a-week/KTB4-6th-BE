@@ -69,12 +69,13 @@ public class AiResponseService {
         }
         long maxRetryCount = handler.maxRetryCount();
         long lastRetryCount = maxRetryCount - 1;
-        if (aiRequest.getRetryCount() < lastRetryCount) {
+        boolean retryable = message.error().isRetryable();
+        if (retryable && aiRequest.getRetryCount() < lastRetryCount) {
             scheduleRetry(aiRequest, message, lastRetryCount);
             return;
         }
         if (aiRequestRepository.failIfRetryExhausted(aiRequest.getId(), message.processingToken(),
-                lastRetryCount, maxRetryCount) == 1) {
+                retryable ? lastRetryCount : 0L, maxRetryCount) == 1) {
             log.error("AI 작업이 최종 실패했습니다. aiRequestId={}, requestType={}, errorCode={}",
                     aiRequest.getId(), message.requestType(), message.error().code());
             handler.handleFinalFailure(aiRequest.getId());

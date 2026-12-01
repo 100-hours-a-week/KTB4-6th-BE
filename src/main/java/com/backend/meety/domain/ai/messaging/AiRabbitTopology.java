@@ -10,6 +10,7 @@ public final class AiRabbitTopology {
 
     public static final String REQUEST_EXCHANGE = "meety.ai.request";
     public static final String RESPONSE_EXCHANGE = "meety.ai.response";
+    public static final String REQUEST_DLX = "meety.ai.request.dlx";
     public static final String RESPONSE_DLX = "meety.ai.response.dlx";
 
     public static final String SUMMARY_ROUTING_KEY = "summary";
@@ -26,6 +27,7 @@ public final class AiRabbitTopology {
     public static final String CHAT_REQUEST_QUEUE = "meety.ai.chat.request";
     public static final String SPEAKER_EMBEDDING_REQUEST_QUEUE = "meety.ai.speaker-embedding.request";
     public static final String RESPONSE_QUEUE = "meety.ai.response.events";
+    public static final String REQUEST_DLQ = "meety.ai.request.dlq";
     public static final String RESPONSE_DLQ = "meety.ai.response.dlq";
 
     public static Optional<String> requestRoutingKey(AiRequestType requestType) {
