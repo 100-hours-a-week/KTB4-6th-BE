@@ -7,6 +7,8 @@ import static com.backend.meety.domain.ai.messaging.AiRabbitTopology.DIARIZATION
 import static com.backend.meety.domain.ai.messaging.AiRabbitTopology.DIARIZATION_ROUTING_KEY;
 import static com.backend.meety.domain.ai.messaging.AiRabbitTopology.METRIC_REQUEST_QUEUE;
 import static com.backend.meety.domain.ai.messaging.AiRabbitTopology.METRIC_ROUTING_KEY;
+import static com.backend.meety.domain.ai.messaging.AiRabbitTopology.REQUEST_DLQ;
+import static com.backend.meety.domain.ai.messaging.AiRabbitTopology.REQUEST_DLX;
 import static com.backend.meety.domain.ai.messaging.AiRabbitTopology.REQUEST_EXCHANGE;
 import static com.backend.meety.domain.ai.messaging.AiRabbitTopology.RESPONSE_DLQ;
 import static com.backend.meety.domain.ai.messaging.AiRabbitTopology.RESPONSE_DLX;
@@ -34,19 +36,22 @@ public class AiRabbitTopologyConfig {
     @Bean
     public Declarables aiRequestTopology() {
         DirectExchange exchange = new DirectExchange(REQUEST_EXCHANGE, true, false);
-        Queue summary = quorumQueue(SUMMARY_REQUEST_QUEUE).build();
-        Queue diarization = quorumQueue(DIARIZATION_REQUEST_QUEUE).build();
-        Queue metric = quorumQueue(METRIC_REQUEST_QUEUE).build();
-        Queue chat = quorumQueue(CHAT_REQUEST_QUEUE).build();
-        Queue speakerEmbedding = quorumQueue(SPEAKER_EMBEDDING_REQUEST_QUEUE).build();
+        DirectExchange deadLetterExchange = new DirectExchange(REQUEST_DLX, true, false);
+        Queue summary = deadLetteredQueue(SUMMARY_REQUEST_QUEUE, REQUEST_DLX);
+        Queue diarization = deadLetteredQueue(DIARIZATION_REQUEST_QUEUE, REQUEST_DLX);
+        Queue metric = deadLetteredQueue(METRIC_REQUEST_QUEUE, REQUEST_DLX);
+        Queue chat = deadLetteredQueue(CHAT_REQUEST_QUEUE, REQUEST_DLX);
+        Queue speakerEmbedding = deadLetteredQueue(SPEAKER_EMBEDDING_REQUEST_QUEUE, REQUEST_DLX);
+        Queue deadLetter = quorumQueue(REQUEST_DLQ).build();
         return new Declarables(
-                exchange,
-                summary, diarization, metric, chat, speakerEmbedding,
+                exchange, deadLetterExchange,
+                summary, diarization, metric, chat, speakerEmbedding, deadLetter,
                 bind(summary, exchange, SUMMARY_ROUTING_KEY),
                 bind(diarization, exchange, DIARIZATION_ROUTING_KEY),
                 bind(metric, exchange, METRIC_ROUTING_KEY),
                 bind(chat, exchange, CHAT_ROUTING_KEY),
-                bind(speakerEmbedding, exchange, SPEAKER_EMBEDDING_ROUTING_KEY)
+                bind(speakerEmbedding, exchange, SPEAKER_EMBEDDING_ROUTING_KEY),
+                bind(deadLetter, deadLetterExchange, DEAD_LETTER_ROUTING_KEY)
         );
     }
 
@@ -54,11 +59,7 @@ public class AiRabbitTopologyConfig {
     public Declarables aiResponseTopology() {
         DirectExchange exchange = new DirectExchange(RESPONSE_EXCHANGE, true, false);
         DirectExchange deadLetterExchange = new DirectExchange(RESPONSE_DLX, true, false);
-        Queue response = quorumQueue(RESPONSE_QUEUE)
-                .deadLetterExchange(RESPONSE_DLX)
-                .deadLetterRoutingKey(DEAD_LETTER_ROUTING_KEY)
-                .withArgument("x-dead-letter-strategy", "at-least-once")
-                .build();
+        Queue response = deadLetteredQueue(RESPONSE_QUEUE, RESPONSE_DLX);
         Queue deadLetter = quorumQueue(RESPONSE_DLQ).build();
         return new Declarables(
                 exchange, deadLetterExchange,
@@ -66,6 +67,14 @@ public class AiRabbitTopologyConfig {
                 bind(response, exchange, RESPONSE_ROUTING_KEY),
                 bind(deadLetter, deadLetterExchange, DEAD_LETTER_ROUTING_KEY)
         );
+    }
+
+    private Queue deadLetteredQueue(String name, String deadLetterExchange) {
+        return quorumQueue(name)
+                .deadLetterExchange(deadLetterExchange)
+                .deadLetterRoutingKey(DEAD_LETTER_ROUTING_KEY)
+                .withArgument("x-dead-letter-strategy", "at-least-once")
+                .build();
     }
 
     private QueueBuilder quorumQueue(String name) {

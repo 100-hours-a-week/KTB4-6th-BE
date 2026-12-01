@@ -23,6 +23,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -246,6 +248,22 @@ class AiResponseServiceMySqlIntegrationTest extends AiRequestMySqlTestSupport {
         assertThat(handler.finalFailures).containsExactly(requestId);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"invalid_request", "decode_failed", "invalid_audio", "forbidden"})
+    @DisplayName("재시도해도 같은 결과인 오류 코드는 첫 실패도 재시도 없이 최종 실패로 처리한다")
+    void failsWithoutRetryForFinalErrorCode(String errorCode) {
+        long requestId = createPublished("token-1", 0);
+
+        responseService.handle(failedResponse(requestId, "token-1", errorCode));
+
+        AiRequest request = findRequest(requestId);
+        assertThat(request.getStatus()).isEqualTo(AiRequestStatus.FAILED);
+        assertThat(request.getFailureReason()).isEqualTo(AiFailureReason.AI_CALL_FAILED);
+        assertThat(request.getRetryCount()).isEqualTo(1L);
+        assertThat(request.getProcessingToken()).isNull();
+        assertThat(handler.finalFailures).containsExactly(requestId);
+    }
+
     @Test
     @DisplayName("재시도를 예약한 뒤 도착한 이전 토큰의 실패 응답은 다시 예약하지 않는다")
     void ignoresStaleFailureAfterRetryScheduled() {
@@ -315,8 +333,12 @@ class AiResponseServiceMySqlIntegrationTest extends AiRequestMySqlTestSupport {
     }
 
     private AiResponseMessage failedResponse(long requestId, String processingToken) {
+        return failedResponse(requestId, processingToken, "generation_failed");
+    }
+
+    private AiResponseMessage failedResponse(long requestId, String processingToken, String errorCode) {
         return new AiResponseMessage(1, requestId, processingToken, AiRequestType.SUMMARY,
-                AiResponseEventType.FAILED, null, new AiResponseError("generation_failed"));
+                AiResponseEventType.FAILED, null, new AiResponseError(errorCode));
     }
 
     private void runConcurrently(int threads, Runnable task) throws Exception {

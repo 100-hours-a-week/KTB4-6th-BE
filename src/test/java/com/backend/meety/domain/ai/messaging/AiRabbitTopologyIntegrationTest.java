@@ -52,8 +52,18 @@ class AiRabbitTopologyIntegrationTest {
             AiRabbitTopology.METRIC_REQUEST_QUEUE,
             AiRabbitTopology.CHAT_REQUEST_QUEUE,
             AiRabbitTopology.SPEAKER_EMBEDDING_REQUEST_QUEUE,
+            AiRabbitTopology.REQUEST_DLQ,
             AiRabbitTopology.RESPONSE_QUEUE,
             AiRabbitTopology.RESPONSE_DLQ
+    );
+
+    private static final Map<String, String> DEAD_LETTER_EXCHANGES = Map.of(
+            AiRabbitTopology.SUMMARY_REQUEST_QUEUE, AiRabbitTopology.REQUEST_DLX,
+            AiRabbitTopology.DIARIZATION_REQUEST_QUEUE, AiRabbitTopology.REQUEST_DLX,
+            AiRabbitTopology.METRIC_REQUEST_QUEUE, AiRabbitTopology.REQUEST_DLX,
+            AiRabbitTopology.CHAT_REQUEST_QUEUE, AiRabbitTopology.REQUEST_DLX,
+            AiRabbitTopology.SPEAKER_EMBEDDING_REQUEST_QUEUE, AiRabbitTopology.REQUEST_DLX,
+            AiRabbitTopology.RESPONSE_QUEUE, AiRabbitTopology.RESPONSE_DLX
     );
 
     @Autowired
@@ -71,7 +81,7 @@ class AiRabbitTopologyIntegrationTest {
     }
 
     @Test
-    @DisplayName("Queue 7개를 Quorum 타입과 reject-publish로 선언한다")
+    @DisplayName("Queue 8개를 Quorum 타입과 reject-publish로 선언한다")
     void declaresQuorumQueues() throws Exception {
         Map<String, DeclaredQueue> queues = listQueues();
 
@@ -86,18 +96,20 @@ class AiRabbitTopologyIntegrationTest {
     }
 
     @Test
-    @DisplayName("공통 응답 Queue에만 at-least-once Dead Lettering을 설정한다")
-    void configuresDeadLetteringOnResponseQueue() throws Exception {
+    @DisplayName("요청 Queue와 공통 응답 Queue에 at-least-once Dead Lettering을 설정하고 DLQ에는 설정하지 않는다")
+    void configuresDeadLettering() throws Exception {
         Map<String, DeclaredQueue> queues = listQueues();
 
-        assertThat(queues.get(AiRabbitTopology.RESPONSE_QUEUE).arguments())
-                .containsEntry("x-dead-letter-exchange", AiRabbitTopology.RESPONSE_DLX)
-                .containsEntry("x-dead-letter-routing-key", AiRabbitTopology.DEAD_LETTER_ROUTING_KEY)
-                .containsEntry("x-dead-letter-strategy", "at-least-once");
         assertThat(queues).allSatisfy((name, queue) -> {
-            if (!name.equals(AiRabbitTopology.RESPONSE_QUEUE)) {
+            String deadLetterExchange = DEAD_LETTER_EXCHANGES.get(name);
+            if (deadLetterExchange == null) {
                 assertThat(queue.arguments()).doesNotContainKey("x-dead-letter-exchange");
+                return;
             }
+            assertThat(queue.arguments())
+                    .containsEntry("x-dead-letter-exchange", deadLetterExchange)
+                    .containsEntry("x-dead-letter-routing-key", AiRabbitTopology.DEAD_LETTER_ROUTING_KEY)
+                    .containsEntry("x-dead-letter-strategy", "at-least-once");
         });
     }
 
@@ -134,16 +146,24 @@ class AiRabbitTopologyIntegrationTest {
         assertThat(returned.get(5, TimeUnit.SECONDS).getReplyCode()).isEqualTo(312);
     }
 
-    @Test
-    @DisplayName("공통 응답 Queue에서 requeue 없이 거절한 메시지는 DLQ로 이동한다")
-    void deadLettersRejectedResponse() {
+    @ParameterizedTest
+    @CsvSource({
+            "meety.ai.request, summary, meety.ai.summary.request, meety.ai.request.dlq",
+            "meety.ai.request, diarization, meety.ai.diarization.request, meety.ai.request.dlq",
+            "meety.ai.request, metric, meety.ai.metric.request, meety.ai.request.dlq",
+            "meety.ai.request, chat, meety.ai.chat.request, meety.ai.request.dlq",
+            "meety.ai.request, speaker-embedding, meety.ai.speaker-embedding.request, meety.ai.request.dlq",
+            "meety.ai.response, event, meety.ai.response.events, meety.ai.response.dlq"
+    })
+    @DisplayName("requeue 없이 거절한 메시지는 해당 DLQ로 이동한다")
+    void deadLettersRejectedMessage(String exchange, String routingKey, String queue, String deadLetterQueue) {
         String body = UUID.randomUUID().toString();
-        rabbitTemplate.convertAndSend(AiRabbitTopology.RESPONSE_EXCHANGE, AiRabbitTopology.RESPONSE_ROUTING_KEY, body);
+        rabbitTemplate.convertAndSend(exchange, routingKey, body);
 
         rabbitTemplate.execute(channel -> {
             GetResponse response = null;
             for (int attempt = 0; response == null && attempt < 50; attempt++) {
-                response = channel.basicGet(AiRabbitTopology.RESPONSE_QUEUE, false);
+                response = channel.basicGet(queue, false);
                 if (response == null) {
                     Thread.sleep(100);
                 }
@@ -153,7 +173,7 @@ class AiRabbitTopologyIntegrationTest {
             return null;
         });
 
-        assertThat(rabbitTemplate.receiveAndConvert(AiRabbitTopology.RESPONSE_DLQ, 5_000)).isEqualTo(body);
+        assertThat(rabbitTemplate.receiveAndConvert(deadLetterQueue, 5_000)).isEqualTo(body);
     }
 
     @Test
