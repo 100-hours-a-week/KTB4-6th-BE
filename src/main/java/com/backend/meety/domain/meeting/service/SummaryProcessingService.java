@@ -4,6 +4,7 @@ import com.backend.meety.domain.ai.client.SummaryAiRequest;
 import com.backend.meety.domain.ai.entity.AiRequest;
 import com.backend.meety.domain.ai.entity.AiRequestStatus;
 import com.backend.meety.domain.ai.entity.AiRequestType;
+import com.backend.meety.domain.ai.messaging.AiRequestMessageWriter;
 import com.backend.meety.domain.ai.repository.AiRequestRepository;
 import com.backend.meety.domain.ai.service.AiProcessingAttempt;
 import com.backend.meety.domain.credit.CreditPolicy;
@@ -38,6 +39,8 @@ public class SummaryProcessingService {
     private final CreditLedgerRepository creditLedgerRepository;
     private final CreditPolicy creditPolicy;
     private final SummaryAiRequestFactory summaryAiRequestFactory;
+    private final MetricAiRequestFactory metricAiRequestFactory;
+    private final AiRequestMessageWriter aiRequestMessageWriter;
     private final ApplicationEventPublisher eventPublisher;
 
     @Transactional
@@ -66,6 +69,11 @@ public class SummaryProcessingService {
             log.info("현재 Attempt가 아닌 요약 성공 응답을 무시합니다. aiRequestId={}", aiRequestId);
             return;
         }
+        completeSummary(aiRequestId, content);
+    }
+
+    @Transactional
+    public void completeSummary(Long aiRequestId, String content) {
         AiRequest aiRequest = aiRequestRepository.findById(aiRequestId).orElseThrow();
         MeetingSummary summary = meetingSummaryRepository.findByAiRequestId(aiRequestId).orElseThrow();
         summary.complete(content);
@@ -111,7 +119,7 @@ public class SummaryProcessingService {
     }
 
     @Transactional
-    public void restoreCreditAfterStaleFailure(Long aiRequestId) {
+    public void restoreCreditIfFailed(Long aiRequestId) {
         AiRequest aiRequest = aiRequestRepository.findById(aiRequestId).orElse(null);
         if (aiRequest == null
                 || aiRequest.getRequestType() != AiRequestType.SUMMARY
@@ -127,8 +135,9 @@ public class SummaryProcessingService {
             return;
         }
         try {
-            aiRequestRepository.save(AiRequest.create(
+            AiRequest metricRequest = aiRequestRepository.save(AiRequest.create(
                     summary.getTeam(), summaryRequest.getTeamMember(), idempotencyKey, AiRequestType.METRIC));
+            aiRequestMessageWriter.write(metricRequest, metricAiRequestFactory.create(metricRequest, summary));
         } catch (DataIntegrityViolationException e) {
             log.warn("Metric 요청이 이미 등록되어 건너뜁니다. summaryId={}, idempotencyKey={}",
                     summary.getId(), idempotencyKey, e);

@@ -15,6 +15,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
+import java.time.LocalDateTime;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -61,6 +62,25 @@ public class AiRequest extends BaseEntity {
     @Column(name = "failure_reason", length = 30)
     private AiFailureReason failureReason;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "publish_status", length = 30)
+    private PublishStatus publishStatus;
+
+    @Column(name = "message_payload", columnDefinition = "JSON")
+    private String messagePayload;
+
+    @Column(name = "publish_routing_key", length = 50)
+    private String publishRoutingKey;
+
+    @Column(name = "next_publish_at")
+    private LocalDateTime nextPublishAt;
+
+    @Column(name = "publish_started_at")
+    private LocalDateTime publishStartedAt;
+
+    @Column(name = "published_at")
+    private LocalDateTime publishedAt;
+
     private AiRequest(Team team, TeamMember teamMember, String idempotencyKey, AiRequestType requestType) {
         this.team = team;
         this.teamMember = teamMember;
@@ -103,5 +123,18 @@ public class AiRequest extends BaseEntity {
 
     public void increaseRetryCount() {
         this.retryCount++;
+    }
+
+    public void awaitPublishInput() {
+        this.publishStatus = PublishStatus.UNPUBLISHED;
+    }
+
+    public void preparePublish(String processingToken, String messagePayload, String publishRoutingKey,
+                               LocalDateTime nextPublishAt) {
+        this.processingToken = processingToken;
+        this.messagePayload = messagePayload;
+        this.publishRoutingKey = publishRoutingKey;
+        this.nextPublishAt = nextPublishAt;
+        this.publishStatus = PublishStatus.UNPUBLISHED;
     }
 }
