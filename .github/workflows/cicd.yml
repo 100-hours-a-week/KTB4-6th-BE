@@ -16,6 +16,10 @@ jobs:
   docker-build:
     name: BE 테스트·빌드 및 이미지 게시
     runs-on: ubuntu-latest
+    # V3 ECR push 역할을 OIDC로 받는다
+    permissions:
+      contents: read
+      id-token: write
     outputs:
       image_tag: ${{ steps.tag.outputs.value }}
       # 테스트를 통과한 JAR를 담은 이미지를 digest로 고정해 배포한다.
@@ -137,6 +141,54 @@ jobs:
           RESULT="image_build=$BUILD_RESULT seconds=$(($(date +%s)-IMAGE_BUILD_STARTED)) digest=$IMAGE_DIGEST sha=$GITHUB_SHA"
           echo "$RESULT"
           echo "$RESULT" >> "$GITHUB_STEP_SUMMARY"
+
+      # V3(EKS)용 이미지: amd64와 arm64를 하나로 묶어 서울 ECR(meety/be)에 올린다.
+      # V2 배포는 위 Docker Hub 이미지를 그대로 쓴다. 아래 단계가 실패해도 V2 배포는 막지 않는다.
+      # ci-runtime 단계는 컴파일 없이 JAR만 복사하므로 arm64도 같은 러너에서 에뮬레이션(QEMU)으로 빌드한다.
+      - name: V3 ECR 대상 아키텍처 에뮬레이터 설정
+        id: ecr-qemu
+        continue-on-error: true
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: V3 ECR push 역할 받기
+        id: ecr-auth
+        if: ${{ steps.ecr-qemu.outcome == 'success' }}
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ECR_PUSH_ROLE_ARN }}
+          aws-region: ap-northeast-2
+      - name: V3 ECR 로그인
+        id: ecr-login
+        if: ${{ steps.ecr-auth.outcome == 'success' }}
+        continue-on-error: true
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: V3 멀티 아키텍처 이미지 빌드 및 ECR 게시
+        id: ecr-build
+        if: ${{ steps.ecr-login.outcome == 'success' }}
+        continue-on-error: true
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: ci-runtime
+          build-args: |
+            SENTRY_SDK_VERSION=${{ env.BE_SENTRY_VERSION }}
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.ecr-login.outputs.registry }}/meety/be:${{ steps.tag.outputs.value }}
+          cache-from: type=gha
+      - name: V3 ECR 게시 결과 요약
+        if: ${{ !cancelled() && steps.ecr-qemu.outcome != '' }}
+        env:
+          ECR_RESULT: ${{ steps.ecr-build.outcome || 'skipped' }}
+          ECR_AUTH: ${{ steps.ecr-auth.outcome || 'skipped' }}
+          ECR_DIGEST: ${{ steps.ecr-build.outputs.digest }}
+        run: |
+          RESULT="v3_ecr_image=$ECR_RESULT auth=$ECR_AUTH digest=$ECR_DIGEST sha=$GITHUB_SHA"
+          echo "$RESULT"
+          echo "$RESULT" >> "$GITHUB_STEP_SUMMARY"
+          [ "$ECR_RESULT" = success ] || echo "::warning::V3 ECR 이미지 게시 실패($RESULT). V2 배포는 계속한다."
 
   check-migration-label:
     name: 운영 DB 마이그레이션 라벨 확인
