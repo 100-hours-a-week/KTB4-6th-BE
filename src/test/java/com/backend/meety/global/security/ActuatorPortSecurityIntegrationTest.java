@@ -51,7 +51,9 @@ class ActuatorPortSecurityIntegrationTest {
                     "internal-api.key=actuator-port-test-key",
                     "springdoc.api-docs.enabled=false",
                     "springdoc.swagger-ui.enabled=false",
-                    "sentry.dsn="
+                    "sentry.dsn=",
+                    // Kubernetes에서만 자동으로 켜지는 liveness, readiness 주소를 테스트에서도 켠다
+                    "management.endpoint.health.probes.enabled=true"
             }
     )
     abstract static class EndpointChecks {
@@ -86,6 +88,25 @@ class ActuatorPortSecurityIntegrationTest {
             assertThat(environment.getProperty("management.server.port")).isNull();
             assertThat(environment.getProperty("local.management.port"))
                     .isEqualTo(environment.getProperty("local.server.port"));
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(response.body()).contains("\"status\":\"UP\"");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"/actuator/health/liveness", "/actuator/health/readiness"})
+        @DisplayName("Kubernetes probe 주소는 인증 없이 API 포트에서 응답한다")
+        void kubernetesProbesRemainOnApplicationPort(String path) throws Exception {
+            // 테스트 목적:
+            // Kubernetes의 startup, liveness, readiness probe가 쓰는 주소를
+            // 쿠키 없는 요청으로 불러도 401 없이 상태를 받을 수 있는지 검증한다.
+
+            // given
+            HttpRequest request = request(path).GET().build();
+
+            // when
+            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+            // then
             assertThat(response.statusCode()).isEqualTo(200);
             assertThat(response.body()).contains("\"status\":\"UP\"");
         }
