@@ -72,6 +72,9 @@ class AiResponseConsumerIntegrationTest extends AiRequestMySqlTestSupport {
 
                 @Override
                 public boolean handleSucceeded(Long aiRequestId, JsonNode result) {
+                    if (result.path("unprocessable").asBoolean()) {
+                        throw new IllegalStateException("unprocessable result");
+                    }
                     return true;
                 }
 
@@ -120,6 +123,27 @@ class AiResponseConsumerIntegrationTest extends AiRequestMySqlTestSupport {
 
         await(() -> messageCount(AiRabbitTopology.RESPONSE_DLQ) == 1);
         assertThat(findRequest(requestId).getStatus()).isEqualTo(AiRequestStatus.ACCEPTED);
+    }
+
+    @Test
+    @DisplayName("처리 중 예외가 난 응답은 DB 변경을 되돌리고 DLQ로 격리하며, 이후 응답은 계속 처리한다")
+    void deadLettersUnprocessableResponseAndKeepsConsuming() {
+        long failedRequestId = createPublished();
+        long nextRequestId = createPublished();
+
+        publishResponse("""
+                {"schemaVersion":1,"aiRequestId":%d,"processingToken":"token-1","requestType":"SUMMARY",
+                 "eventType":"SUCCEEDED","result":{"unprocessable":true}}
+                """.formatted(failedRequestId));
+        publishResponse("""
+                {"schemaVersion":1,"aiRequestId":%d,"processingToken":"token-1","requestType":"SUMMARY",
+                 "eventType":"SUCCEEDED","result":{"content":"요약"}}
+                """.formatted(nextRequestId));
+
+        await(() -> findRequest(nextRequestId).getStatus() == AiRequestStatus.COMPLETED);
+        await(() -> messageCount(AiRabbitTopology.RESPONSE_DLQ) == 1);
+        await(() -> messageCount(AiRabbitTopology.RESPONSE_QUEUE) == 0);
+        assertThat(findRequest(failedRequestId).getStatus()).isEqualTo(AiRequestStatus.ACCEPTED);
     }
 
     private long createPublished() {

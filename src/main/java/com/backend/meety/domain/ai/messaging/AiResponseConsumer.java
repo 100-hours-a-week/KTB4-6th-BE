@@ -6,9 +6,12 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
-import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.RecoverableDataAccessException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.TransactionException;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionTimedOutException;
 
 @Slf4j
 @Component
@@ -33,27 +36,40 @@ public class AiResponseConsumer {
             channel.basicNack(deliveryTag, false, false);
             return;
         }
-        if (!handleWithRetry(response)) {
-            consumerControl.stopForDatabaseFailure();
-            return;
+        switch (handleWithRetry(response)) {
+            case HANDLED -> channel.basicAck(deliveryTag, false);
+            case REJECTED -> channel.basicNack(deliveryTag, false, false);
+            case DATABASE_UNAVAILABLE -> consumerControl.stopForDatabaseFailure();
         }
-        channel.basicAck(deliveryTag, false);
     }
 
-    private boolean handleWithRetry(AiResponseMessage response) {
+    private HandleResult handleWithRetry(AiResponseMessage response) {
         for (int attempt = 1; attempt <= properties.saveMaxAttempts(); attempt++) {
             try {
                 responseService.handle(response);
-                return true;
-            } catch (DataAccessException | TransactionException e) {
+                return HandleResult.HANDLED;
+            } catch (RuntimeException e) {
+                if (!isTransientDatabaseFailure(e)) {
+                    log.error("AI 응답을 처리할 수 없어 DLQ로 격리합니다. aiRequestId={}, requestType={}",
+                            response.aiRequestId(), response.requestType(), e);
+                    return HandleResult.REJECTED;
+                }
                 log.warn("AI 응답 저장에 실패했습니다. aiRequestId={}, attempt={}/{}",
                         response.aiRequestId(), attempt, properties.saveMaxAttempts(), e);
                 if (attempt < properties.saveMaxAttempts() && !sleep()) {
-                    return false;
+                    return HandleResult.DATABASE_UNAVAILABLE;
                 }
             }
         }
-        return false;
+        return HandleResult.DATABASE_UNAVAILABLE;
+    }
+
+    private boolean isTransientDatabaseFailure(RuntimeException e) {
+        return e instanceof TransientDataAccessException
+                || e instanceof RecoverableDataAccessException
+                || e instanceof DataAccessResourceFailureException
+                || e instanceof CannotCreateTransactionException
+                || e instanceof TransactionTimedOutException;
     }
 
     private boolean sleep() {
@@ -64,5 +80,11 @@ public class AiResponseConsumer {
             Thread.currentThread().interrupt();
             return false;
         }
+    }
+
+    private enum HandleResult {
+        HANDLED,
+        REJECTED,
+        DATABASE_UNAVAILABLE
     }
 }
